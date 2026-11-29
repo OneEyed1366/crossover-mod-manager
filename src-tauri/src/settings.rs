@@ -19,6 +19,23 @@ pub struct Settings {
     /// Set by the first complete NETRUN or by dismissing the banner.
     #[serde(default)]
     pub same_file_updates_checked: bool,
+    /// What an install does about the requirements the game won't load
+    #[serde(default)]
+    pub requirements_mode: RequirementsMode,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RequirementsMode {
+    /// Install the missing required ones first
+    #[default]
+    Required,
+    /// The same, with the optional ones too
+    All,
+    /// Stop and ask, as before
+    Ask,
+    /// Install the mod alone, the missing ones only logged
+    Off,
 }
 
 fn default_true() -> bool {
@@ -46,6 +63,7 @@ impl Default for Settings {
             nexusmods_api_key: String::new(),
             show_splash: true,
             same_file_updates_checked: true,
+            requirements_mode: RequirementsMode::default(),
         }
     }
 }
@@ -101,5 +119,25 @@ impl AppSettings {
 
         self.settings = settings;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_saved_before_the_mode_existed_install_required_ones() {
+        let old: Settings = serde_json::from_str(r#"{"game_path":"","mod_storage_path":""}"#).unwrap();
+        assert_eq!(old.requirements_mode, RequirementsMode::Required);
+    }
+
+    #[test]
+    fn the_four_modes_travel_as_snake_case_words() {
+        let modes = ["required", "all", "ask", "off"].map(|word| serde_json::from_str::<RequirementsMode>(&format!("\"{}\"", word)));
+        let expected = [RequirementsMode::Required, RequirementsMode::All, RequirementsMode::Ask, RequirementsMode::Off];
+        for (parsed, want) in modes.into_iter().zip(expected) {
+            assert_eq!(parsed.unwrap(), want);
+        }
     }
 }

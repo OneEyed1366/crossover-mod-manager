@@ -3,6 +3,9 @@
 
 mod archive_extractor;
 mod backslash_repair;
+mod batch;
+mod collections;
+mod deps;
 mod local_archive;
 mod mod_manager;
 mod mod_repair;
@@ -13,7 +16,7 @@ mod settings;
 
 use mod_manager::{ModInfo, ModManager};
 use serde::{Deserialize, Serialize};
-use settings::{AppSettings, Settings};
+use settings::{AppSettings, RequirementsMode, Settings};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -74,6 +77,12 @@ struct AppState {
     /// mod's pipeline and is cleared between the items of a collection — that
     /// gap would let a second request slip in mid-collection.
     install_busy: Arc<AtomicBool>,
+    /// Set by Stop all: the collection loop ends after the mod in flight
+    collection_stop: Arc<AtomicBool>,
+    /// Links that arrived while an install was running; started one by one after it
+    queued_links: Mutex<batch::LinkQueue>,
+    /// What the last collection run left for Retry failed
+    failed_batch: Mutex<Option<FailedBatch>>,
     startup_nxm_url: Mutex<Option<String>>,
     force_reinstall: AtomicBool,
     /// An install stopped on a question (requirements, or "already
@@ -91,6 +100,8 @@ struct AppState {
     /// "SPLAT Physics Realistic Ragdoll Overhaul"), and matching by name then
     /// took it for a new part and created a second record beside the old one.
     pending_update: Mutex<Option<PendingUpdate>>,
+    /// Where the answer to "put these mods in the collection?" goes while a run waits for it
+    attach_answer: Mutex<Option<tokio::sync::oneshot::Sender<AttachChoice>>>,
 }
 
 struct PendingUpdate {
@@ -1157,6 +1168,16 @@ fn save_settings(mut settings: Settings, state: State<AppState>) -> Result<(), S
     settings.first_run = app_settings.get_settings().first_run;
     // Same for the one-time check flag: Config doesn't know about it
     settings.same_file_updates_checked = app_settings.get_settings().same_file_updates_checked;
+    // Set by its own control, which saves at once; the Config form doesn't send it
+    settings.requirements_mode = app_settings.get_settings().requirements_mode;
+    app_settings.save_settings(settings)
+}
+
+#[tauri::command]
+fn set_requirements_mode(mode: RequirementsMode, state: State<AppState>) -> Result<(), String> {
+    let mut app_settings = state.settings.lock().map_err(|e| e.to_string())?;
+    let mut settings = app_settings.get_settings();
+    settings.requirements_mode = mode;
     app_settings.save_settings(settings)
 }
 
@@ -1692,6 +1713,124 @@ async fn requirements_not_loaded(
         .collect())
 }
 
+/// The saved mode, except that installing requirements by themselves needs Premium:
+/// without it the question is asked as before
+async fn effective_requirements_mode(state: &State<'_, AppState>, api_key: &str) -> Result<RequirementsMode, String> {
+    let mode = state.settings.lock().map_err(|e| e.to_string())?.get_settings().requirements_mode;
+    let installs_them = matches!(mode, RequirementsMode::Required | RequirementsMode::All);
+    if installs_them && !nexusmods_api::is_premium(api_key).await.unwrap_or(false) {
+        add_log(
+            "· Requirements are installed through the API, which needs Premium: asking instead".to_string(),
+            "info".to_string(),
+            "installation".to_string(),
+            state.clone(),
+        )?;
+        return Ok(RequirementsMode::Ask);
+    }
+    Ok(mode)
+}
+
+/// `wanted` with every requirement the game won't load put ahead of the mod that needs it
+/// `roots` are the mods whose requirements are read; the notes list what can't be installed
+async fn with_requirements(
+    wanted: Vec<nexusmods_api::CollectionMod>,
+    roots: &[u64],
+    include_optional: bool,
+    api_key: &str,
+    state: &State<'_, AppState>,
+) -> (Vec<nexusmods_api::CollectionMod>, Vec<String>) {
+    let game_path = state.settings.lock().map(|s| s.get_settings().game_path.clone()).unwrap_or_default();
+    let graph = deps::gather(&reqwest::Client::new(), api_key, roots, include_optional, |reqs, id| {
+        state
+            .mod_manager
+            .lock()
+            .map(|manager| manager.check_requirement_list(reqs, Some(&id.to_string()), Path::new(&game_path)))
+            .unwrap_or_default()
+    })
+    .await;
+    let (items, notes) = deps::order_items(wanted, &graph, include_optional);
+    (items, graph.notes.into_iter().chain(notes).collect())
+}
+
+/// Installs the mod behind its missing requirements as one batch, so Skip and Stop all work
+/// False when nothing is missing and the mod goes in alone
+async fn install_after_requirements(
+    target: nexusmods_api::CollectionMod,
+    include_optional: bool,
+    api_key: &str,
+    state: &State<'_, AppState>,
+    app: &tauri::AppHandle,
+) -> Result<bool, String> {
+    let roots = [target.mod_id];
+    let (items, notes) = with_requirements(vec![target], &roots, include_optional, api_key, state).await;
+    for note in &notes {
+        add_log(format!("⚠ Requirement: {}", note), "warning".to_string(), "installation".to_string(), state.clone())?;
+    }
+    if items.len() < 2 {
+        return Ok(false);
+    }
+    add_log(
+        format!("📦 Installing {} requirement(s) before the mod", items.len() - 1),
+        "info".to_string(),
+        "installation".to_string(),
+        state.clone(),
+    )?;
+    // These describe the file the link named; a requirement installed first would take them
+    if let Ok(mut slot) = state.pending_file_name.lock() {
+        *slot = None;
+    }
+    if let Ok(mut slot) = state.pending_file_version.lock() {
+        *slot = None;
+    }
+    if let Ok(mut slot) = state.pending_file_description.lock() {
+        *slot = None;
+    }
+    run_collection(GAME_DOMAIN, batch::REQUIREMENTS_BATCH_ID, items, None, api_key, state.clone(), app.clone()).await?;
+    Ok(true)
+}
+
+/// A collection's mods in install order, with the requirements it doesn't list added
+/// Only the required and all modes do it; the others install the list as it comes
+async fn plan_collection(
+    mods: Vec<nexusmods_api::CollectionMod>,
+    mode: RequirementsMode,
+    api_key: &str,
+    state: &State<'_, AppState>,
+) -> Result<Vec<nexusmods_api::CollectionMod>, String> {
+    if !matches!(mode, RequirementsMode::Required | RequirementsMode::All) {
+        return Ok(mods);
+    }
+    let include_optional = mode == RequirementsMode::All;
+    let wanted: Vec<_> = mods
+        .into_iter()
+        .map(|item| nexusmods_api::CollectionMod { is_optional: item.is_optional && !include_optional, ..item })
+        .collect();
+    let mut roots: Vec<u64> = Vec::new();
+    for item in wanted.iter().filter(|item| !item.is_optional) {
+        if !roots.contains(&item.mod_id) {
+            roots.push(item.mod_id);
+        }
+    }
+    add_log(
+        format!("🔗 Reading the requirements of {} mods", roots.len()),
+        "info".to_string(),
+        "download".to_string(),
+        state.clone(),
+    )?;
+    let listed = wanted.len();
+    let (items, notes) = with_requirements(wanted, &roots, include_optional, api_key, state).await;
+    for note in &notes {
+        add_log(format!("⚠ Requirement: {}", note), "warning".to_string(), "download".to_string(), state.clone())?;
+    }
+    add_log(
+        format!("🔗 {} requirement(s) added that the collection doesn't list", items.len().saturating_sub(listed)),
+        "info".to_string(),
+        "download".to_string(),
+        state.clone(),
+    )?;
+    Ok(items)
+}
+
 /// Strip an NXM link's query string, which carries a time-limited download key.
 ///
 /// Which mod and file the link points at is worth logging; the key is not — log
@@ -1713,23 +1852,81 @@ async fn handle_nxm_url(
     state: State<'_, AppState>,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
-    // Claim the pipeline before anything else. An NXM link can arrive at any
-    // moment — a second click in the browser, or a queued deep link — and the
-    // claim is held for the whole request, collections included.
-    let _slot = match InstallSlot::try_acquire(&state.install_busy) {
+    // Claim the pipeline first: a link can arrive at any moment
+    // The claim is held for the whole request, collections included
+    let slot = match InstallSlot::try_acquire(&state.install_busy) {
         Some(slot) => slot,
-        None => {
-            add_log(
-                format!("⏳ Ignored NXM link, an install is already running: {}", redact_nxm_url(&nxm_url)),
-                "warning".to_string(),
-                "installation".to_string(),
-                state.clone(),
-            )?;
-            reject_overlapping_install(&app, "nxm", Some(redact_nxm_url(&nxm_url)));
-            return Err(INSTALL_BUSY_MESSAGE.to_string());
-        }
+        None => return queue_link(nxm_url, &state, &app),
     };
+    let result = process_nxm_link(nxm_url, skip_requirements, state, app.clone()).await;
+    drop(slot);
+    if result.is_ok() {
+        start_next_queued(&app);
+    }
+    result
+}
 
+/// A link that came in while an install runs waits its turn instead of being dropped
+fn queue_link(nxm_url: String, state: &State<'_, AppState>, app: &tauri::AppHandle) -> Result<(), String> {
+    let label = redact_nxm_url(&nxm_url);
+    let pending = {
+        let mut queue = state.queued_links.lock().map_err(|e| e.to_string())?;
+        if !queue.push(nxm_url) {
+            return Ok(());
+        }
+        queue.labels()
+    };
+    add_log(
+        format!("⏳ Queued NXM link, an install is already running: {}", label),
+        "info".to_string(),
+        "installation".to_string(),
+        state.clone(),
+    )?;
+    app.emit("install-queue", serde_json::json!({ "pending": pending })).ok();
+    Ok(())
+}
+
+/// Gap before the next queued link, so the finished install's result is seen first
+const QUEUE_GAP_MS: u64 = 1_200;
+
+/// Start the oldest queued link once the pipeline is free and no question is open
+fn start_next_queued(app: &tauri::AppHandle) {
+    let state = app.state::<AppState>();
+    let open_question = state.paused_install.lock().map(|p| p.is_some()).unwrap_or(true);
+    let waiting = state.queued_links.lock().map(|q| q.labels().len()).unwrap_or(0);
+    if !batch::may_start_next(waiting, open_question) || state.install_busy.load(Ordering::Acquire) {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(QUEUE_GAP_MS)).await;
+        let state = app.state::<AppState>();
+        let (next, pending) = match state.queued_links.lock() {
+            Ok(mut queue) => (queue.pop(), queue.labels()),
+            Err(_) => return,
+        };
+        app.emit("install-queue", serde_json::json!({ "pending": pending })).ok();
+        let Some(url) = next else { return };
+        if let Err(e) = handle_nxm_url_internal(url.clone(), app.clone()).await {
+            // A question (requirements, already installed) was shown by the install itself
+            if e != REQUIREMENTS_PAUSE && !e.contains("already installed") {
+                emit_install_progress(&app, InstallProgress {
+                    stage: "error".into(),
+                    message: e,
+                    nxm_url: Some(url),
+                    ..Default::default()
+                });
+            }
+        }
+    });
+}
+
+async fn process_nxm_link(
+    nxm_url: String,
+    skip_requirements: Option<bool>,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<(), String> {
     // Log the NXM URL processing
     add_log(
         format!("Processing NXM URL: {}", redact_nxm_url(&nxm_url)),
@@ -1788,17 +1985,11 @@ async fn handle_nxm_url(
     // Or: nxm://cyberpunk2077/collections/some-collection-id
 
     // Check if it's a collection URL
-    if let Some(captures) = regex::Regex::new(r"nxm://([^/]+)/collections/([^/?]+)")
-        .ok()
-        .and_then(|re| re.captures(&nxm_url))
-    {
-        let game = captures.get(1).map(|m| m.as_str()).unwrap_or("unknown");
-        let collection_id = captures.get(2).map(|m| m.as_str()).unwrap_or("unknown");
-
+    if let Some(link) = nexusmods_api::parse_collection_link(&nxm_url) {
         add_log(
             format!(
                 "📦 Collection detected: {} from game: {}",
-                collection_id, game
+                link.slug, link.game
             ),
             "info".to_string(),
             "download".to_string(),
@@ -1806,7 +1997,7 @@ async fn handle_nxm_url(
         )?;
 
         // Handle collection download
-        return handle_collection_download(game, collection_id, state, app).await;
+        return handle_collection_download(&link.game, &link.slug, link.revision, state, app).await;
     }
     // Check if it's a single mod URL
     else if let Some(captures) = regex::Regex::new(r"nxm://([^/]+)/mods/(\d+)/files/(\d+)")
@@ -1990,7 +2181,34 @@ async fn handle_nxm_url(
         } else if already_installed {
             // nothing: the duplicate check below answers first
         } else {
-            let not_loaded = requirements_not_loaded(&state, &api_key, mod_id).await;
+            let mode = effective_requirements_mode(&state, &api_key).await?;
+            let installs_them = matches!(mode, RequirementsMode::Required | RequirementsMode::All);
+            if installs_them {
+                let target = nexusmods_api::CollectionMod {
+                    mod_id: mod_id.parse().map_err(|_| format!("Not a NexusMods id: {}", mod_id))?,
+                    file_id: file_id.parse().map_err(|_| format!("Not a NexusMods file id: {}", file_id))?,
+                    name: mod_name.clone(),
+                    version: mod_version.clone(),
+                    is_optional: false,
+                    update_of: None,
+                };
+                if install_after_requirements(target, mode == RequirementsMode::All, &api_key, &state, &app).await? {
+                    return Ok(());
+                }
+            }
+            if mode == RequirementsMode::Off {
+                add_log(
+                    "· Requirements not checked: the setting says to install the mod alone".to_string(),
+                    "info".to_string(),
+                    "installation".to_string(),
+                    state.clone(),
+                )?;
+            }
+            let not_loaded = if installs_them || mode == RequirementsMode::Off {
+                Ok(Vec::new())
+            } else {
+                requirements_not_loaded(&state, &api_key, mod_id).await
+            };
             match not_loaded {
                 Ok(list) if !list.is_empty() => {
                     for req in &list {
@@ -2219,6 +2437,7 @@ async fn handle_nxm_url(
 async fn handle_collection_download(
     game: &str,
     collection_id: &str,
+    revision: Option<u32>,
     state: State<'_, AppState>,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
@@ -2248,20 +2467,32 @@ async fn handle_collection_download(
         state.clone(),
     )?;
 
-    // Get collection info
-    let collection_info =
-        match nexusmods_api::get_collection_info(game, collection_id, &api_key).await {
-            Ok(info) => {
+    // Get collection info and its mods list
+    let (tag, collection_mods) =
+        match nexusmods_api::get_collection(collection_id, revision, &api_key).await {
+            Ok((info, mods)) => {
                 add_log(
                     format!(
-                        "📦 Collection: {} by {} ({} mods)",
-                        info.name, info.author, info.mod_count
+                        "📦 Collection: {} by {} (revision {}, {} mods)",
+                        info.name, info.author, info.revision_number, info.mod_count
                     ),
                     "info".to_string(),
                     "download".to_string(),
                     state.clone(),
                 )?;
-                info
+                add_log(
+                    format!("✓ Found {} mods in collection", mods.len()),
+                    "info".to_string(),
+                    "download".to_string(),
+                    state.clone(),
+                )?;
+                let tag = collections::CollectionState {
+                    slug: collection_id.to_string(),
+                    name: info.name.clone(),
+                    revision: info.revision_number,
+                    enabled: true,
+                };
+                (tag, mods)
             }
             Err(e) => {
                 add_log(
@@ -2274,166 +2505,442 @@ async fn handle_collection_download(
             }
         };
 
-    // Get collection mods list
-    add_log(
-        "📋 Fetching collection mods list...".to_string(),
-        "info".to_string(),
-        "download".to_string(),
-        state.clone(),
-    )?;
+    let choice = ask_to_attach(&collection_mods, &tag, &state, &app).await;
+    if choice == AttachChoice::Cancel {
+        add_log(
+            format!("✗ Collection {} not installed: cancelled at the question about its mods", tag.name),
+            "info".to_string(),
+            "download".to_string(),
+            state.clone(),
+        )?;
+        return Ok(());
+    }
+    let mode = effective_requirements_mode(&state, &api_key).await?;
+    let collection_mods = plan_collection(collection_mods, mode, &api_key, &state).await?;
+    let run = CollectionRun { tag, adopted_are_yours: choice != AttachChoice::Part };
+    run_collection(game, collection_id, collection_mods, Some(run), &api_key, state, app).await
+}
 
-    let collection_mods = match nexusmods_api::get_collection_mods(
+/// What the last collection run left for Retry failed
+struct FailedBatch {
+    game: String,
+    collection_id: String,
+    mods: Vec<nexusmods_api::CollectionMod>,
+    collection: Option<CollectionRun>,
+}
+
+/// What a run needs to put the mods it handles into their collection
+#[derive(Clone)]
+struct CollectionRun {
+    tag: collections::CollectionState,
+    /// A mod already here when the run began stays the user's own, not the collection's
+    adopted_are_yours: bool,
+}
+
+/// The answer to what a collection run does with mods already installed that no collection holds
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum AttachChoice {
+    /// They are part of the collection: switching it off or deleting it reaches them
+    Part,
+    /// They stay the user's own
+    Mine,
+    Cancel,
+}
+
+const ATTACH_NAMES_SHOWN: usize = 8;
+const ATTACH_WAIT_SECS: u64 = 600;
+
+/// Asks what to do with the listed mods that are installed and in no collection yet
+/// Nothing is asked when there are none, and an unanswered question leaves them the user's own
+async fn ask_to_attach(
+    items: &[nexusmods_api::CollectionMod],
+    tag: &collections::CollectionState,
+    state: &State<'_, AppState>,
+    app: &tauri::AppHandle,
+) -> AttachChoice {
+    let found = match state.mod_manager.lock() {
+        Ok(mut manager) => {
+            manager.reload_if_changed();
+            collections::unattached(&manager.get_installed_mods(), &manager.collection_book(), items)
+        }
+        Err(_) => Vec::new(),
+    };
+    if found.is_empty() {
+        return AttachChoice::Mine;
+    }
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    if let Ok(mut slot) = state.attach_answer.lock() {
+        *slot = Some(sender);
+    }
+    let names: Vec<&str> = found.iter().take(ATTACH_NAMES_SHOWN).map(|(_, name)| name.as_str()).collect();
+    app.emit(
+        "collection-attach-question",
+        serde_json::json!({ "slug": tag.slug, "name": tag.name, "count": found.len(), "names": names }),
+    )
+    .ok();
+    match tokio::time::timeout(std::time::Duration::from_secs(ATTACH_WAIT_SECS), receiver).await {
+        Ok(Ok(choice)) => choice,
+        _ => AttachChoice::Mine,
+    }
+}
+
+#[tauri::command]
+fn answer_collection_attach(choice: AttachChoice, state: State<AppState>) -> Result<(), String> {
+    let sender = state.attach_answer.lock().map_err(|e| e.to_string())?.take();
+    if let Some(sender) = sender {
+        sender.send(choice).ok();
+    }
+    Ok(())
+}
+
+/// Puts the file in its collection; one that was here first follows the answer about adopted mods
+fn remember_membership(
+    state: &State<'_, AppState>,
+    item: &nexusmods_api::CollectionMod,
+    run: &CollectionRun,
+    existed: bool,
+) {
+    let Ok(mut manager) = state.mod_manager.lock() else { return };
+    let standalone = existed && run.adopted_are_yours;
+    let saved = manager.edit_collections(|mods, book| {
+        if let Some(record) = collections::live_record(mods, item.mod_id, item.file_id) {
+            book.attach(&record.id, &run.tag, standalone);
+        }
+    });
+    if let Err(e) = saved {
+        add_log(format!("⚠ Could not save the collection of {}: {}", item.name, e), "warning".to_string(), "installation".to_string(), state.clone()).ok();
+    }
+}
+
+/// Takes the batch screen down on every way out of a run, early returns included
+struct BatchScreen(tauri::AppHandle);
+
+impl Drop for BatchScreen {
+    fn drop(&mut self) {
+        self.0.emit("batch-progress", serde_json::json!({ "active": false })).ok();
+    }
+}
+
+/// Fetch one collection mod's link and install it, as an outcome for the tally
+async fn install_collection_mod(
+    game: &str,
+    item: &nexusmods_api::CollectionMod,
+    api_key: &str,
+    state: &State<'_, AppState>,
+    app: &tauri::AppHandle,
+) -> batch::ModOutcome {
+    let download_url = match nexusmods_api::get_download_url(
         game,
-        collection_id,
-        collection_info.revision_number,
-        &api_key,
+        &item.mod_id.to_string(),
+        &item.file_id.to_string(),
+        api_key,
     )
     .await
     {
-        Ok(mods) => {
-            add_log(
-                format!("✓ Found {} mods in collection", mods.len()),
-                "info".to_string(),
-                "download".to_string(),
-                state.clone(),
-            )?;
-            mods
-        }
-        Err(e) => {
-            add_log(
-                format!("❌ Failed to get collection mods: {}", e),
-                "error".to_string(),
-                "download".to_string(),
-                state.clone(),
-            )?;
-            return Err(format!("Failed to get collection mods: {}", e));
-        }
+        Ok(url) => url,
+        Err(e) => return batch::classify_error(&e),
     };
+    // Stop all or Skip landed while the link was being fetched: install_mod_from_nxm resets both
+    if state.collection_stop.load(Ordering::Acquire) {
+        return batch::ModOutcome::Skipped("stopped".to_string());
+    }
+    if state.install_cancel.load(Ordering::Acquire) {
+        return batch::classify_error(batch::CANCELLED_BY_USER);
+    }
+    // An update replaces the record it was started from, not adds a second copy
+    if let Some(record_id) = &item.update_of {
+        if let Err(e) = expect_update(record_id.clone(), item.mod_id.to_string(), item.file_id.to_string(), state.clone()) {
+            return batch::classify_error(&e);
+        }
+    }
+    let params = ModInstallParams {
+        mod_name: item.name.clone(),
+        mod_version: item.version.clone(),
+        // Collections don't always have individual mod authors
+        mod_author: "Collection Author".to_string(),
+        mod_id: item.mod_id.to_string(),
+        file_id: item.file_id.to_string(),
+        download_url,
+        local_archive_path: None,
+    };
+    match install_mod_from_nxm(params, state.clone(), app.clone()).await {
+        Ok(_) => batch::ModOutcome::Installed,
+        Err(e) => batch::classify_error(&e),
+    }
+}
 
-    // Install each mod in the collection
-    let mut installed_count = 0;
-    let mut failed_count = 0;
-    let total_mods = collection_mods.len();
+/// Installs one mod of a run and puts it in its collection
+/// A file already in the game is passed over without asking Nexus for a link
+async fn settle_item(
+    game: &str,
+    item: &nexusmods_api::CollectionMod,
+    collection: Option<&CollectionRun>,
+    api_key: &str,
+    state: &State<'_, AppState>,
+    app: &tauri::AppHandle,
+) -> batch::ModOutcome {
+    let is_here = state.mod_manager.lock().is_ok_and(|manager| manager.has_live_mod(item.mod_id, item.file_id));
+    let outcome = if is_here {
+        batch::ModOutcome::already_here()
+    } else {
+        install_collection_mod(game, item, api_key, state, app).await
+    };
+    if let Some(run) = collection.filter(|_| outcome.leaves_it_installed()) {
+        remember_membership(state, item, run, is_here);
+    }
+    // A mod already here leaves a question open; nobody is asked mid-collection
+    if let Ok(mut open_question) = state.paused_install.lock() {
+        *open_question = None;
+    }
+    outcome
+}
 
-    for (index, collection_mod) in collection_mods.iter().enumerate() {
-        add_log(
-            format!(
-                "📦 Installing mod {}/{}: {} (ID: {}, File: {})",
-                index + 1,
-                total_mods,
-                collection_mod.name,
-                collection_mod.mod_id,
-                collection_mod.file_id
-            ),
-            "info".to_string(),
-            "installation".to_string(),
-            state.clone(),
-        )?;
+/// The log line for a mod's result, with its level
+fn outcome_line(outcome: &batch::ModOutcome, name: &str) -> (String, &'static str) {
+    match outcome {
+        batch::ModOutcome::Installed => (format!("✅ Installed: {}", name), "success"),
+        batch::ModOutcome::Skipped(why) => (format!("⏭️ Skipped {}: {}", name, why), "info"),
+        batch::ModOutcome::Failed { reason, .. } => (format!("❌ Failed {}: {}", name, reason), "error"),
+    }
+}
 
-        // Skip optional mods for now (could add user choice later)
-        if collection_mod.is_optional {
-            add_log(
-                "⏭️ Skipping optional mod".to_string(),
-                "info".to_string(),
-                "installation".to_string(),
-                state.clone(),
-            )?;
+/// Install a collection's mods one by one, with Skip (one mod) and Stop all (the rest)
+async fn run_collection(
+    game: &str,
+    collection_id: &str,
+    mods: Vec<nexusmods_api::CollectionMod>,
+    collection: Option<CollectionRun>,
+    api_key: &str,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<(), String> {
+    state.collection_stop.store(false, Ordering::Release);
+    let _screen = BatchScreen(app.clone());
+    let log = |message: String, level: &str| {
+        add_log(message, level.to_string(), "installation".to_string(), state.clone()).ok();
+    };
+    let mut tally = batch::BatchTally::new(mods.len());
+
+    for item in &mods {
+        tally.index += 1;
+        if state.collection_stop.load(Ordering::Acquire) {
+            tally.stopped = true;
+            break;
+        }
+        // Optional mods are left out for now, the summary says how many
+        if item.is_optional {
+            tally.optional += 1;
             continue;
         }
+        let mut progress = tally.progress(&item.name);
+        progress["collection_id"] = serde_json::json!(collection_id);
+        app.emit("batch-progress", progress).ok();
+        log(format!("📦 Installing mod {}/{}: {} (ID: {}, File: {})", tally.index, tally.total, item.name, item.mod_id, item.file_id), "info");
 
-        // Get download URL for this mod
-        let download_url = match nexusmods_api::get_download_url(
-            game,
-            &collection_mod.mod_id.to_string(),
-            &collection_mod.file_id.to_string(),
-            &api_key,
-        )
-        .await
-        {
-            Ok(url) => url,
-            Err(e) => {
-                add_log(
-                    format!(
-                        "⚠️ Failed to get download URL for {}: {}",
-                        collection_mod.name, e
-                    ),
-                    "warning".to_string(),
-                    "installation".to_string(),
-                    state.clone(),
-                )?;
-                failed_count += 1;
-                continue;
-            }
-        };
+        let outcome = settle_item(game, item, collection.as_ref(), api_key, &state, &app).await;
+        let (line, level) = outcome_line(&outcome, &item.name);
+        log(line, level);
+        app.emit("batch-item", outcome.item_event(&item.name)).ok();
+        tally.record(item, outcome);
+    }
 
-        // Install this mod
-        match install_mod_from_nxm(
-            ModInstallParams {
-                mod_name: collection_mod.name.clone(),
-                mod_version: collection_mod.version.clone(),
-                mod_author: "Collection Author".to_string(), // Collections don't always have individual mod authors
-                mod_id: collection_mod.mod_id.to_string(),
-                file_id: collection_mod.file_id.to_string(),
-                download_url,
-                local_archive_path: None,
-            },
-            state.clone(),
-            app.clone(),
-        )
-        .await
-        {
-            Ok(_) => {
-                installed_count += 1;
-                add_log(
-                    format!("✅ Successfully installed: {}", collection_mod.name),
-                    "success".to_string(),
-                    "installation".to_string(),
-                    state.clone(),
-                )?;
-            }
-            Err(e) => {
-                failed_count += 1;
-                add_log(
-                    format!("❌ Failed to install {}: {}", collection_mod.name, e),
-                    "error".to_string(),
-                    "installation".to_string(),
-                    state.clone(),
-                )?;
+    log(
+        format!(
+            "Collection finished. Installed: {}, skipped: {}, failed: {}, optional left out: {}, total: {}",
+            tally.installed, tally.skipped, tally.failures.len(), tally.optional, tally.total
+        ),
+        "success",
+    );
+    let summary = tally.summary(collection_id);
+    let retry = std::mem::take(&mut tally.retry);
+    if let Ok(mut failed) = state.failed_batch.lock() {
+        *failed = (!retry.is_empty()).then(|| FailedBatch {
+            game: game.to_string(),
+            collection_id: collection_id.to_string(),
+            mods: retry,
+            collection: collection.clone(),
+        });
+    }
+    app.emit("collection-complete", &summary).ok();
+    Ok(())
+}
+
+/// Stop a collection after aborting the mod in flight
+#[tauri::command]
+fn cancel_collection(state: State<'_, AppState>) {
+    state.collection_stop.store(true, Ordering::Release);
+    state.install_cancel.store(true, Ordering::Relaxed);
+}
+
+/// Run the mods of the last collection that failed for a reason a retry can fix
+#[tauri::command]
+async fn retry_failed_collection(state: State<'_, AppState>, app: tauri::AppHandle) -> Result<(), String> {
+    let slot = InstallSlot::try_acquire(&state.install_busy).ok_or_else(|| INSTALL_BUSY_MESSAGE.to_string())?;
+    let failed = state.failed_batch.lock().map_err(|e| e.to_string())?.take();
+    let Some(failed) = failed else { return Ok(()) };
+    let api_key = {
+        let settings = state.settings.lock().map_err(|e| e.to_string())?;
+        settings.get_settings().nexusmods_api_key.clone()
+    };
+    let result = run_collection(&failed.game, &failed.collection_id, failed.mods, failed.collection, &api_key, state, app.clone()).await;
+    drop(slot);
+    if result.is_ok() {
+        start_next_queued(&app);
+    }
+    result
+}
+
+/// The game every update targets: the only one this app manages
+const GAME_DOMAIN: &str = "cyberpunk2077";
+
+/// Whether the saved key belongs to a Premium account, so updates can skip the browser
+#[tauri::command]
+async fn has_premium(state: State<'_, AppState>) -> Result<bool, String> {
+    let api_key = {
+        let settings = state.settings.lock().map_err(|e| e.to_string())?;
+        settings.get_settings().nexusmods_api_key.clone()
+    };
+    nexusmods_api::is_premium(&api_key).await
+}
+
+/// Update the chosen mods to their newer files through the API, with no browser round trip
+#[tauri::command]
+async fn update_mods(
+    record_ids: Vec<String>,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<(), String> {
+    let slot = InstallSlot::try_acquire(&state.install_busy).ok_or_else(|| INSTALL_BUSY_MESSAGE.to_string())?;
+    let mods = {
+        let mut manager = state.mod_manager.lock().map_err(|e| e.to_string())?;
+        manager.reload_if_changed();
+        batch::update_batch(&manager.get_installed_mods(), &record_ids)
+    };
+    if mods.is_empty() {
+        return Err("No newer file is known for these mods. Run Netrun to check for updates.".to_string());
+    }
+    let api_key = {
+        let settings = state.settings.lock().map_err(|e| e.to_string())?;
+        settings.get_settings().nexusmods_api_key.clone()
+    };
+    let result = run_collection(GAME_DOMAIN, batch::UPDATES_BATCH_ID, mods, None, &api_key, state, app.clone()).await;
+    drop(slot);
+    if result.is_ok() {
+        start_next_queued(&app);
+    }
+    result
+}
+
+/// The collections the installed mods came from, with their mods
+#[tauri::command]
+fn list_collections(state: State<AppState>) -> Result<Vec<collections::Summary>, String> {
+    let mut manager = state.mod_manager.lock().map_err(|e| e.to_string())?;
+    manager.reload_if_changed();
+    Ok(collections::summaries(&manager.get_installed_mods(), &manager.collection_book()))
+}
+
+/// What deleting the collection would remove and what it would leave, for the confirmation
+#[tauri::command]
+fn preview_collection_delete(slug: String, state: State<AppState>) -> Result<collections::DeletePlan, String> {
+    let mut manager = state.mod_manager.lock().map_err(|e| e.to_string())?;
+    manager.reload_if_changed();
+    Ok(collections::plan_delete(&manager.get_installed_mods(), &manager.collection_book(), &slug))
+}
+
+/// Switches mods off and on as the plan says, and notes which ones a collection switched
+fn apply_reconcile(plan: &collections::Reconcile, state: &State<'_, AppState>) -> Result<usize, String> {
+    let mut manager = state.mod_manager.lock().map_err(|e| e.to_string())?;
+    let mut moved: Vec<(String, bool)> = Vec::new();
+    for (ids, is_ghosted) in [(&plan.ghost, true), (&plan.unghost, false)] {
+        for id in ids {
+            match manager.toggle_mod(id) {
+                Ok(_) => moved.push((id.clone(), is_ghosted)),
+                Err(e) => {
+                    add_log(format!("⚠ Could not switch {}: {}", id, e), "warning".to_string(), "system".to_string(), state.clone()).ok();
+                }
             }
         }
     }
+    manager.edit_collections(|_, book| {
+        for (id, is_ghosted) in &moved {
+            book.mark_ghosted(id, *is_ghosted);
+        }
+    })?;
+    Ok(moved.len())
+}
 
-    // Final summary
+/// Switches a collection off or on: its own mods follow, shared and the user's own stay
+#[tauri::command]
+fn set_collection_enabled(
+    slug: String,
+    enabled: bool,
+    state: State<AppState>,
+    app: tauri::AppHandle,
+) -> Result<serde_json::Value, String> {
+    let _slot = InstallSlot::try_acquire(&state.install_busy).ok_or_else(|| INSTALL_BUSY_MESSAGE.to_string())?;
+    let plan = {
+        let mut manager = state.mod_manager.lock().map_err(|e| e.to_string())?;
+        manager.reload_if_changed();
+        manager.edit_collections(|mods, book| {
+            book.set_enabled(&slug, enabled);
+            collections::reconcile(mods, book)
+        })?
+    };
+    let moved = apply_reconcile(&plan, &state)?;
     add_log(
-        format!(
-            "🎉 Collection installation complete! Installed: {}, Failed: {}, Total: {}",
-            installed_count, failed_count, total_mods
-        ),
-        "success".to_string(),
-        "installation".to_string(),
+        format!("📚 Collection {} {}: {} mod(s) switched, {} kept", slug, if enabled { "on" } else { "off" }, moved, plan.kept.len()),
+        "info".to_string(),
+        "system".to_string(),
         state.clone(),
     )?;
+    app.emit("mod-toggled", &slug).ok();
+    Ok(serde_json::json!({ "moved": moved, "kept": plan.kept }))
+}
 
-    // Emit collection-complete event to frontend
-    if let Some(window) = app.get_webview_window("main") {
-        add_log(
-            "📢 Emitting collection-complete event to frontend".to_string(),
-            "info".to_string(),
-            "installation".to_string(),
-            state.clone(),
-        )?;
-
-        let collection_summary = serde_json::json!({
-            "collection_id": collection_id,
-            "installed": installed_count,
-            "failed": failed_count,
-            "total": total_mods
-        });
-
-        window.emit("collection-complete", &collection_summary).ok();
+/// Deletes a collection: removes the mods only it holds, the rest stay with their other collections
+#[tauri::command]
+fn delete_collection(slug: String, state: State<AppState>, app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    let _slot = InstallSlot::try_acquire(&state.install_busy).ok_or_else(|| INSTALL_BUSY_MESSAGE.to_string())?;
+    let plan = {
+        let mut manager = state.mod_manager.lock().map_err(|e| e.to_string())?;
+        manager.reload_if_changed();
+        collections::plan_delete(&manager.get_installed_mods(), &manager.collection_book(), &slug)
+    };
+    let mut removed: Vec<String> = Vec::new();
+    for id in &plan.remove {
+        match remove_mod(id.clone(), state.clone(), app.clone()) {
+            Ok(_) => removed.push(id.clone()),
+            Err(e) => {
+                add_log(format!("⚠ Could not remove {}: {}", id, e), "warning".to_string(), "removal".to_string(), state.clone()).ok();
+            }
+        }
     }
+    let rest = {
+        let mut manager = state.mod_manager.lock().map_err(|e| e.to_string())?;
+        manager.edit_collections(|mods, book| {
+            book.forget(&slug, &removed);
+            collections::reconcile(mods, book)
+        })?
+    };
+    apply_reconcile(&rest, &state)?;
+    add_log(
+        format!("📚 Collection {} deleted: {} mod(s) removed, {} kept", slug, removed.len(), plan.kept.len()),
+        "info".to_string(),
+        "removal".to_string(),
+        state.clone(),
+    )?;
+    app.emit("mod-toggled", &slug).ok();
+    Ok(serde_json::json!({ "removed": removed.len(), "kept": plan.kept }))
+}
 
-    Ok(())
+/// Forget the links waiting behind the running install
+#[tauri::command]
+fn clear_queued_links(state: State<'_, AppState>, app: tauri::AppHandle) {
+    if let Ok(mut queue) = state.queued_links.lock() {
+        queue.clear();
+    }
+    app.emit("install-queue", serde_json::json!({ "pending": Vec::<String>::new() })).ok();
 }
 
 #[tauri::command]
@@ -2607,7 +3114,7 @@ fn set_force_reinstall(state: State<AppState>) {
 }
 
 #[tauri::command]
-fn abort_reinstall(state: State<AppState>) -> Result<(), String> {
+fn abort_reinstall(state: State<AppState>, app: tauri::AppHandle) -> Result<(), String> {
     // A Reinstall that stopped (an error, or Cancel on its requirements
     // question) must not force the next, unrelated install of that file.
     state.force_reinstall.store(false, std::sync::atomic::Ordering::Relaxed);
@@ -2619,6 +3126,8 @@ fn abort_reinstall(state: State<AppState>) -> Result<(), String> {
         let mut mgr = state.mod_manager.lock().map_err(|e| e.to_string())?;
         mgr.abort_reinstall(&id)?;
     }
+    // The screen was closed on a question or an error: the links behind it go on
+    start_next_queued(&app);
     Ok(())
 }
 
@@ -6376,6 +6885,9 @@ fn main() {
             install_cancel: Arc::new(AtomicBool::new(false)),
             installing: Arc::new(AtomicBool::new(false)),
             install_busy: Arc::new(AtomicBool::new(false)),
+            collection_stop: Arc::new(AtomicBool::new(false)),
+            queued_links: Mutex::new(batch::LinkQueue::default()),
+            failed_batch: Mutex::new(None),
             startup_nxm_url: Mutex::new(None),
             force_reinstall: AtomicBool::new(false),
             paused_install: Mutex::new(None),
@@ -6385,6 +6897,7 @@ fn main() {
             pending_file_description: Mutex::new(None),
             changelogs: Mutex::new(nexus_sync::ChangelogCache::load()),
             pending_update: Mutex::new(None),
+            attach_answer: Mutex::new(None),
         })
         .invoke_handler(tauri::generate_handler![
             get_installed_mods,
@@ -6446,6 +6959,17 @@ fn main() {
             sync_mod_data,
             cancel_sync,
             cancel_install,
+            cancel_collection,
+            retry_failed_collection,
+            update_mods,
+            has_premium,
+            set_requirements_mode,
+            answer_collection_attach,
+            list_collections,
+            preview_collection_delete,
+            set_collection_enabled,
+            delete_collection,
+            clear_queued_links,
             is_installing
         ])
         .setup(|app| {

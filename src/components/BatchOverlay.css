@@ -1,0 +1,46 @@
+/* Sits over Jack In (z-index 9000) for the length of a collection */
+.batch-overlay {
+  z-index: 9100;
+}
+
+.batch-counters {
+  display: flex;
+  gap: 1.5rem;
+  margin: 0.5rem 0;
+  font-size: 0.8rem;
+  letter-spacing: 1px;
+  color: rgba(0, 255, 136, 0.72);
+}
+
+.batch-count-ok {
+  color: var(--cyber-green);
+}
+
+.batch-count-fail {
+  color: var(--cyber-red-bright);
+}
+
+/* Newest result at the bottom, next to the buttons the eye is on */
+.batch-results {
+  justify-content: flex-end;
+}
+
+.batch-queue {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  font-size: 0.8rem;
+  letter-spacing: 1px;
+  color: rgba(0, 255, 136, 0.8);
+}
+
+/* Over a single Jack In screen, which has no room of its own for the queue */
+.batch-queue-floating {
+  position: fixed;
+  right: 1.5rem;
+  bottom: 4rem;
+  z-index: 9100;
+  padding: 0.4rem 0.75rem;
+  background: rgba(0, 12, 6, 0.96);
+  border: 1px solid rgba(0, 255, 136, 0.3);
+}

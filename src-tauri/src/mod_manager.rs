@@ -172,7 +172,7 @@ const DLC_FOLDERS: &[(&str, &str)] = &[("phantom liberty", "archive/pc/ep1")];
 
 /// "Optional", "Optional - MANDATORY for LEO addon": the author marks the
 /// requirement as not needed for the mod itself.
-fn notes_say_optional(notes: Option<&str>) -> bool {
+pub(crate) fn notes_say_optional(notes: Option<&str>) -> bool {
     notes.is_some_and(|n| n.to_lowercase().contains("optional"))
 }
 
@@ -201,9 +201,12 @@ pub struct FileConflictInfo {
     pub is_archive: bool,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 struct ModDatabase {
     mods: Vec<ModInfo>,
+    /// Beside the mods so a backup and its restore carry both
+    #[serde(default)]
+    collections: crate::collections::CollectionBook,
 }
 
 /// Result of relocating tracked mod files from one game root to another.
@@ -386,6 +389,7 @@ fn check_safe_to_delete(file_path: &str) -> Result<(), String> {
 pub struct ModManager {
     database_path: PathBuf,
     mods: Vec<ModInfo>,
+    book: crate::collections::CollectionBook,
     last_modified: Option<std::time::SystemTime>,
 }
 
@@ -397,18 +401,20 @@ impl ModManager {
         Self {
             database_path,
             mods,
+            book: Default::default(),
             last_modified: None,
         }
     }
 
     pub fn new() -> Self {
         let database_path = Self::get_database_path();
-        let mods = Self::load_database(&database_path);
+        let database = Self::load_database(&database_path);
         let last_modified = fs::metadata(&database_path).ok().and_then(|m| m.modified().ok());
 
         Self {
             database_path,
-            mods,
+            mods: database.mods,
+            book: database.collections,
             last_modified,
         }
     }
@@ -417,9 +423,26 @@ impl ModManager {
     pub fn reload_if_changed(&mut self) {
         let current = fs::metadata(&self.database_path).ok().and_then(|m| m.modified().ok());
         if current != self.last_modified {
-            self.mods = Self::load_database(&self.database_path);
+            let database = Self::load_database(&self.database_path);
+            self.mods = database.mods;
+            self.book = database.collections;
             self.last_modified = current;
         }
+    }
+
+    /// The collection registry and where each record came from
+    pub fn collection_book(&self) -> crate::collections::CollectionBook {
+        self.book.clone()
+    }
+
+    /// Changes the collection registry with the records in view, and saves it
+    pub fn edit_collections<R>(
+        &mut self,
+        change: impl FnOnce(&[ModInfo], &mut crate::collections::CollectionBook) -> R,
+    ) -> Result<R, String> {
+        let result = change(&self.mods, &mut self.book);
+        self.save_database()?;
+        Ok(result)
     }
 
     fn get_database_path() -> PathBuf {
@@ -433,20 +456,21 @@ impl ModManager {
         app_dir.join("mods.json")
     }
 
-    fn load_database(path: &Path) -> Vec<ModInfo> {
+    fn load_database(path: &Path) -> ModDatabase {
         if path.exists() {
             if let Ok(content) = fs::read_to_string(path) {
                 if let Ok(db) = serde_json::from_str::<ModDatabase>(&content) {
-                    return db.mods;
+                    return db;
                 }
             }
         }
-        Vec::new()
+        ModDatabase::default()
     }
 
     pub fn save_database(&mut self) -> Result<(), String> {
         let db = ModDatabase {
             mods: self.mods.clone(),
+            collections: self.book.clone(),
         };
 
         let json = serde_json::to_string_pretty(&db)
@@ -592,6 +616,11 @@ impl ModManager {
                 false
             }
         })
+    }
+
+    /// Whether the file is in the game now: a flatlined record doesn't count
+    pub fn has_live_mod(&self, mod_id: u64, file_id: u64) -> bool {
+        crate::collections::live_record(&self.mods, mod_id, file_id).is_some()
     }
 
     /// Check if a mod with the same name and version is already installed
@@ -1578,6 +1607,7 @@ mod tests {
         let manager = ModManager {
             database_path: game.join("mods.json"),
             mods,
+            book: Default::default(),
             last_modified: None,
         };
         (manager, game)

@@ -16,9 +16,9 @@
   background: repeating-linear-gradient(
     0deg,
     transparent,
-    transparent 2px,
-    rgba(0, 255, 136, 0.02) 2px,
-    rgba(0, 255, 136, 0.02) 4px
+    transparent 0.125rem,
+    rgba(0, 255, 136, 0.02) 0.125rem,
+    rgba(0, 255, 136, 0.02) 0.25rem
   );
   pointer-events: none;
   z-index: 1;
@@ -39,26 +39,26 @@
 
 .jackin-chrome-tag {
   font-size: 0.75rem;
-  letter-spacing: 3px;
+  letter-spacing: 0.1875rem;
   color: var(--cyber-green);
   text-shadow: 0 0 4px rgba(0, 255, 136, 0.4);
 }
 
 .jackin-chrome-divider {
   width: 1px;
-  height: 10px;
+  height: 0.625rem;
   background: rgba(0, 255, 136, 0.2);
   margin: 0 1rem;
 }
 
 .jackin-chrome-sys {
-  font-size: 0.69rem;
+  font-size: 0.7rem;
   letter-spacing: 1.5px;
   color: rgba(0, 255, 136, 0.7);
 }
 
 .jackin-chrome-status {
-  font-size: 0.69rem;
+  font-size: 0.7rem;
   letter-spacing: 1.5px;
   color: rgba(0, 255, 136, 0.8);
   margin-left: auto;
@@ -88,8 +88,8 @@
 }
 
 .jackin-title {
-  font-size: 1.51rem;
-  letter-spacing: 5px;
+  font-size: 1.5rem;
+  letter-spacing: 0.3125rem;
   color: var(--cyber-green);
   text-transform: uppercase;
   text-shadow:
@@ -101,8 +101,8 @@
 }
 
 .jackin-pct {
-  font-size: 1.51rem;
-  letter-spacing: 2px;
+  font-size: 1.5rem;
+  letter-spacing: 0.125rem;
   color: var(--cyber-green);
   text-shadow:
     0 0 10px rgba(0, 255, 136, 0.8),
@@ -120,18 +120,18 @@
 
 .jackin-desc {
   margin: 0;
-  font-size: 0.83rem;
+  font-size: 0.85rem;
   color: rgba(0, 255, 136, 0.72);
   letter-spacing: 0.5px;
 }
 
 .jackin-desc-alt {
   margin: 0.5rem 0 0;
-  font-size: 0.78rem;
+  font-size: 0.8rem;
   line-height: 1.5;
   color: rgba(0, 255, 136, 0.7);
   letter-spacing: 0.4px;
-  max-width: 640px;
+  max-width: 40rem;
 }
 
 .jackin-desc-em {
@@ -140,7 +140,7 @@
 
 .jackin-input-error {
   margin: 0;
-  font-size: 0.83rem;
+  font-size: 0.85rem;
   color: var(--cyber-red);
   text-shadow: 0 0 6px rgba(255, 0, 64, 0.4);
   letter-spacing: 0.5px;
@@ -158,7 +158,7 @@
   border: 1px solid rgba(0, 255, 136, 0.25);
   color: var(--cyber-green);
   font-family: 'Courier New', Courier, monospace;
-  font-size: 0.98rem;
+  font-size: 1rem;
   padding: 0.5rem 0.75rem;
   outline: none;
   letter-spacing: 0.5px;
@@ -189,7 +189,7 @@
 
 .jackin-alt-label {
   font-size: 0.8rem;
-  letter-spacing: 3px;
+  letter-spacing: 0.1875rem;
   text-transform: uppercase;
   color: rgba(0, 255, 136, 0.72);
 }
@@ -214,7 +214,7 @@
 
 .jackin-stage {
   font-size: 0.9rem;
-  letter-spacing: 2px;
+  letter-spacing: 0.125rem;
   color: var(--cyber-green);
   text-shadow: 0 0 6px rgba(0, 255, 136, 0.5);
 }
@@ -230,7 +230,7 @@
 }
 
 .jackin-mod-name {
-  font-size: 0.83rem;
+  font-size: 0.85rem;
   color: var(--cyber-yellow);
   letter-spacing: 1px;
   text-shadow: 0 0 6px rgba(255, 255, 0, 0.3);
@@ -262,7 +262,7 @@
 }
 
 .jackin-conflict-hint {
-  font-size: 0.83rem;
+  font-size: 0.85rem;
   color: var(--cyber-text);
   opacity: 0.7;
   line-height: 1.5;
@@ -289,24 +289,14 @@
 }
 
 .jackin-error-hint {
-  font-size: 0.83rem;
+  font-size: 0.85rem;
   color: var(--cyber-text);
   line-height: 1.6;
   opacity: 0.8;
 }
 
-.jackin-eta {
-  color: var(--cyber-yellow);
-  opacity: 0.8;
-}
-
-.jackin-speed {
-  color: rgba(0, 255, 136, 0.7);
-  font-size: 0.75rem;
-}
-
 .jackin-progress-wrap {
-  height: 2px;
+  height: 0.125rem;
   background: rgba(0, 255, 136, 0.08);
   overflow: hidden;
   margin-top: 0.4rem;
@@ -348,20 +338,16 @@
   margin-left: 1rem;
 }
 
-.jackin-terminal::-webkit-scrollbar { width: 3px; }
+.jackin-terminal::-webkit-scrollbar { width: 0.1875rem; }
 .jackin-terminal::-webkit-scrollbar-thumb { background: rgba(0, 255, 136, 0.2); }
 
 .jackin-line {
-  font-size: 0.84rem;
+  font-size: 0.85rem;
   line-height: 1.7;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
   flex-shrink: 0;
-}
-
-.jackin-line-fake {
-  color: rgba(0, 255, 136, 0.7);
 }
 
 .jackin-line-stage {
@@ -413,8 +399,8 @@
 
 .jackin-cursor {
   display: inline-block;
-  width: 7px;
-  height: 12px;
+  width: 0.4375rem;
+  height: 0.75rem;
   background: rgba(0, 255, 136, 0.4);
   box-shadow:
     0 0 8px rgba(0, 255, 136, 0.6),
@@ -446,7 +432,7 @@
 }
 
 .jackin-footer-readout {
-  font-size: 0.78rem;
+  font-size: 0.8rem;
   letter-spacing: 1.5px;
   color: rgba(0, 255, 136, 0.7);
 }
@@ -463,7 +449,7 @@
   border: 1px solid rgba(0, 255, 136, 0.3);
   color: rgba(0, 255, 136, 0.96);
   font-family: 'Courier New', Courier, monospace;
-  font-size: 0.83rem;
+  font-size: 0.85rem;
   letter-spacing: 1.5px;
   cursor: pointer;
   transition: all 0.15s ease;
@@ -512,7 +498,7 @@
 
 /* Keycap hint — the shortcut exists, but nobody discovers it unaided. */
 .jackin-key {
-  font-size: 0.68rem;
+  font-size: 0.7rem;
   line-height: 1;
   padding: 0.15rem 0.35rem;
   border: 1px solid rgba(255, 51, 102, 0.5);
@@ -526,8 +512,8 @@
   border: 2px solid var(--cyber-red);
   color: var(--cyber-red);
   padding: 0.5rem 2rem;
-  font-size: 0.92rem;
-  letter-spacing: 3px;
+  font-size: 0.9rem;
+  letter-spacing: 0.1875rem;
   text-shadow: 0 0 6px rgba(255, 0, 64, 0.5);
   box-shadow: 0 0 8px rgba(255, 0, 64, 0.15);
 }
@@ -561,10 +547,10 @@
 @keyframes line-glitch {
   0%   { transform: translateX(0); filter: none; opacity: 1; }
   8%   { transform: translateX(-3px); filter: hue-rotate(60deg); opacity: 0.8; }
-  16%  { transform: translateX(2px); filter: hue-rotate(-40deg); }
+  16%  { transform: translateX(0.125rem); filter: hue-rotate(-40deg); }
   24%  { transform: translateX(0); clip-path: inset(0 0 40% 0); opacity: 0.6; }
   32%  { transform: translateX(-1px); clip-path: inset(30% 0 0 0); filter: none; }
-  45%  { transform: translateX(3px); clip-path: none; opacity: 0.85; filter: hue-rotate(120deg); }
+  45%  { transform: translateX(0.1875rem); clip-path: none; opacity: 0.85; filter: hue-rotate(120deg); }
   60%  { transform: translateX(-1px); filter: hue-rotate(-30deg); opacity: 0.9; }
   75%  { transform: translateX(1px); filter: none; opacity: 0.95; }
   100% { transform: translateX(0); filter: none; clip-path: none; opacity: 1; }
@@ -578,7 +564,7 @@
 @keyframes block-glitch {
   0%   { transform: none; filter: none; opacity: 1; }
   15%  { transform: skewX(-0.4deg) translateY(-1px); filter: hue-rotate(30deg); opacity: 0.9; }
-  30%  { transform: skewX(0.2deg) translateX(2px); opacity: 0.8; }
+  30%  { transform: skewX(0.2deg) translateX(0.125rem); opacity: 0.8; }
   50%  { transform: skewX(-0.3deg) translateY(1px); filter: hue-rotate(-20deg); opacity: 0.85; }
   70%  { transform: skewX(0.1deg); filter: none; opacity: 0.95; }
   100% { transform: none; filter: none; opacity: 1; }
@@ -598,7 +584,7 @@
 
 .jackin-reqs-title {
   font-size: 0.85rem;
-  letter-spacing: 2px;
+  letter-spacing: 0.125rem;
   text-transform: uppercase;
   color: #b8c8bc;
   margin: 0.6rem 0 0.3rem;
@@ -610,7 +596,7 @@
 .jackin-req { padding: 0.2rem 0; line-height: 1.5; }
 .jackin-req-mark { color: #ff5577; margin-right: 0.5rem; font-weight: bold; }
 .jackin-req-name { color: #ffffff; font-weight: bold; }
-.jackin-req-link { cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+.jackin-req-link { cursor: pointer; text-decoration: underline; text-underline-offset: 0.1875rem; }
 .jackin-req-link:hover { color: #66ffff; }
 .jackin-req-state { color: #ffcc00; }
 .jackin-req-notes { color: #c8d0ca; }

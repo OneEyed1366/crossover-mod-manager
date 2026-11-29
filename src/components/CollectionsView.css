@@ -1,0 +1,73 @@
+.collections-view {
+  height: 100%;
+  overflow-y: auto;
+  padding: 1.5rem 2rem;
+  background: var(--cyber-dark);
+}
+
+.collections-notice,
+.collections-empty {
+  margin: 0 0 1rem;
+  opacity: 0.8;
+}
+
+.collection-card {
+  margin-bottom: 1rem;
+  padding: 1rem 1.5rem;
+  background: var(--cyber-darker);
+  border: 1px solid var(--cyber-border);
+}
+
+.collection-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+}
+
+.collection-title {
+  padding: 0;
+  font: inherit;
+  color: var(--cyber-red);
+  text-shadow: var(--cyber-text-glow);
+  text-transform: uppercase;
+  letter-spacing: 1px;
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+
+.collection-meta {
+  flex: 1;
+  font-size: 0.85rem;
+  opacity: 0.7;
+}
+
+.collection-actions {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.collection-members {
+  margin: 0.75rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.collection-member {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.25rem 0;
+  font-size: 0.9rem;
+}
+
+.collection-member.is-ghosted .collection-member-name {
+  opacity: 0.6;
+}
+
+.collection-member-tag {
+  font-size: 0.8rem;
+  opacity: 0.6;
+}
