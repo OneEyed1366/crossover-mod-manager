@@ -1,0 +1,7 @@
+{
+  "layers": [
+    {"name": "app", "paths": ["src/App.jsx", "src/main.jsx"]},
+    {"name": "components", "paths": ["src/components/**"]},
+    {"name": "shared", "paths": ["src/hooks/**", "src/batchReasons.js"]}
+  ]
+}

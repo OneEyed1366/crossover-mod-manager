@@ -23,12 +23,25 @@ Enjoy Night City, choom!
 
 ## Contents
 
-- [Screenshots](#screenshots)
-- [What's new in 1.8](#whats-new)
-- [Upgrading from an earlier version](#upgrading) — what earlier releases got wrong, and what to do about it
+- [What it does](#what-it-does) · [Screenshots](#screenshots)
+- [Requirements](#requirements) · [Download](#download) · [What it touches](#what-it-touches) · [Quick start](#quick-start)
+- [What's new in 1.9](#whats-new)
+- [Upgrading from an earlier version](#upgrading): what earlier releases got wrong, and what to do about it
 - [Future plans](#future-plans)
-- [Requirements](#requirements) · [Download](#download) · [Quick start](#quick-start)
 - [Building from source](#building-from-source) · [Tech stack](#tech-stack) · [Data storage](#data-storage)
+
+<a id="what-it-does"></a>
+## What it does
+
+- **Installs from NexusMods in one click.** "Download with Mod Manager" opens the app, which downloads, unpacks, places and records the mod. Archives from disk install too
+- **Brings what a mod needs.** It reads the requirements on the mod's page, checks them against your install, and can install the missing ones first
+- **Installs and manages collections.** A whole collection can be switched off, switched back on, or deleted without taking mods something else still needs
+- **Keeps mods current.** NETRUN finds newer files. With Premium, **Update all** downloads them without the browser
+- **Switches mods off without deleting them,** and leaves alone a file that another enabled mod still uses
+- **Cleans up after problems.** It checks for missing, misplaced, unloadable and leftover files, and backs up its mod database
+
+Collections, **Update all** and automatic installs of required mods need NexusMods **Premium**: they download through the API.
+Without it, you start each download on the website.
 
 ## Screenshots
 
@@ -59,17 +72,113 @@ Enjoy Night City, choom!
 </tr>
 </table>
 
+## Requirements
+
+- macOS 11.0+ (Apple Silicon)
+- [CrossOver](https://www.codeweavers.com/crossover) 25+
+- The **Windows** build of Cyberpunk 2077, installed in a CrossOver bottle (the native Mac build can't load the mods)
+- A [NexusMods](https://www.nexusmods.com) account, for the API key and downloads. Premium is needed only for the features [named above](#what-it-does)
+
+## Download
+
+Download the latest release from the [Releases](https://github.com/wackyfrog/cp2077-crossover-mod-manager/releases) page, or from the [project page](https://wackyfrog.github.io/cp2077-crossover-mod-manager/).
+
+<a id="first-launch-on-macos"></a>
+### First launch on macOS
+
+The app is **ad-hoc signed and not notarized**: there is no paid Apple Developer account behind this project.
+macOS therefore blocks it the first time, with a message about an unidentified developer or a damaged app.
+The download is fine. The app has no Apple-issued signature for Gatekeeper to check.
+
+A browser tags each download with a `com.apple.quarantine` attribute, and that tag triggers the check. Pick either route.
+
+**System Settings (macOS 15 Sequoia and later)**
+
+1. Try to open the app once and let it be blocked. This creates the entry to approve
+2. Open the Apple menu, then **System Settings**, then **Privacy & Security**
+3. Scroll to **Security**, find the message about the blocked app, click **Open Anyway** (available for about an hour after the blocked attempt)
+4. Enter your login password
+
+The app is then saved as an exception and opens normally from that point on.
+
+**Terminal (any macOS version)**
+
+```bash
+xattr -dr com.apple.quarantine "/Applications/Crossover Mod Manager.app"
+```
+
+This strips the quarantine tag, after which the app launches like any other.
+
+> **Control-click and Open no longer works on macOS 15+.** Apple removed that bypass: *"In macOS Sequoia, users will no longer be able to Control-click to override Gatekeeper when opening software that isn't signed correctly or notarized."*
+> Source: [Updates to runtime protection in macOS Sequoia](https://developer.apple.com/news/?id=saqachfa) (Apple Developer, 6 Aug 2024). On macOS 14 and earlier it still works.
+
+Apple's own instructions: [Open a Mac app from an unknown developer](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unknown-developer-mh40616/mac).
+
+Notarizing would remove this step, but it requires membership in the [Apple Developer Program](https://developer.apple.com/programs/) ($99/year).
+If you would rather not take the app on trust, build it from source: see [DEVELOPMENT.md](DEVELOPMENT.md).
+
+<a id="what-it-touches"></a>
+## What it touches
+
+| Where | What happens there |
+|---|---|
+| The game folder | Mod files are added, renamed to `.disabled` when switched off, moved by repairs, and deleted on **Flatline** |
+| `~/.crossover-mod-manager/` | The app's own data, including your NexusMods API key **in plain text** ([details](#data-storage)) |
+| The system temp folder | Downloaded and unpacked archives. **Config**, **Maintenance**, **Clean temporary files** removes leftovers |
+| `nxm://` links | The app registers as their handler, so "Download with Mod Manager" opens it |
+| Network | NexusMods for data, pictures and downloads. Google Fonts for the interface font. The app sends no telemetry |
+
+**To uninstall,** delete the app. Delete `~/.crossover-mod-manager/` too if you want its data gone.
+Installed mods stay in the game, so **Flatline** the ones you don't want first.
+
+## Quick Start
+
+1. Launch the app
+2. Open **Config**, set your Cyberpunk 2077 game path and press **Save**
+3. In the same place, add your NexusMods API key (get one at [nexusmods.com/users/myaccount?tab=api+access](https://www.nexusmods.com/users/myaccount?tab=api+access))
+4. On NexusMods, click "Download with Mod Manager" on any Cyberpunk 2077 mod
+5. The app downloads, unpacks, installs and records it
+
+**A collection** installs the same way, from its page on NexusMods (Premium). It then appears on the **Collections** tab.
+
+**Required mods** has four modes in **Config**:
+
+| Mode | When a mod needs something you lack |
+|---|---|
+| **Default** | Installs the missing required mods first and skips optional ones. Premium |
+| **Default + optional** | Also installs optional requirements, and a collection's optional mods. Premium |
+| **Dialog** | Stops and asks |
+| **Don't install** | Installs the mod alone, without checking |
+
+Without Premium, the first two behave like **Dialog**.
+
+No "Download with Mod Manager" button on the mod's page? Download the archive yourself.
+Then use **Jack In**, **Sideload from disk**, or drag the `.zip` / `.7z` / `.rar` onto the window.
+
+> **Mods not showing up in the game?** Two things to check:
+> - If you installed them with an earlier version, see
+>   [upgrading from an earlier version](#upgrading).
+>   The app can find and repair each cause
+> - Otherwise the usual cause is a wrong game path:
+>   **[Setup & Troubleshooting](SETUP_AND_TROUBLESHOOTING.md)** covers
+>   setup, verifying installs, and fixing the path
+
 <a id="whats-new"></a>
-## What's New in 1.8
+## What's New in 1.9
 
-- **Requirements, checked before you install** — a mod's NexusMods page lists what it needs; the app now reads that list and checks it against your install. Before anything is downloaded, Jack In says which required items the game won't load (not installed, ghosted or flatlined) and, apart from them, optional ones you don't have, with a link to each one's download page — then waits for **Install anyway** or **Cancel**. The details show a **Requires** row, and mods missing a required item are marked **REQ** in the list. NexusMods gives no versions, so only presence is checked
-- **Ghost and Flatline leave other mods' files alone** — when two mods ship the same file (a patch replacing its parent's script), switching one off or flatlining it no longer renames or deletes the file the other still uses. The Flatline confirmation says beforehand what stays and for whom, and a result window afterwards says what was deleted and what was kept. Updating a switched-off mod no longer overwrites an enabled mod's copy of such a file
-- **Names and versions that match NexusMods** — a mod takes the title its page has now (the old one still finds it in search), and a part of a mod installed as several shows its own file's version, not the mod's
-- **A part's changelog is its own file's history** — a core and its add-on packs no longer mix their versions; the other files' versions fold into one row, and a pack's update arrow points at its own newest version
-- **Updates keeps what's left on top** — mods still OUTDATED come first; the ones updated this session fold into an *Updated this session* row
-- **Smaller things** — Jack In names the file it installs and keeps its real steps on screen; "already installed" is a warning, not an error; a multi-part mod is updated part by part (the group's Update button is gone); search finds a part by its file name; the log wraps or scrolls long lines; the Flatlined list is no longer faded
+- **Required mods install first.** A mod or a collection brings what it needs, in the mode you pick in **Config**
+- **A Collections tab.** Mods are grouped by collection. Switching one off keeps the mods that another enabled collection holds.
+  Deleting one keeps the mods that any other collection lists. Both keep your own mods, and mods that another enabled mod requires
+- **Update all.** Premium accounts download every newer file through the API
+- **One screen for a batch,** with counts, **Skip this mod**, **Stop all** and a retry of failed mods
+- **Links wait their turn.** A link clicked during an install is queued instead of ignored
+- **A shorter Config page,** with the chores folded under **Maintenance**
 
-After upgrading, **run NETRUN once** — it fills in the requirements, current names and changelog lines ([why](#upgrading)).
+**Installed collections with an earlier version?** The app doesn't know which mods came from them.
+Open the collection's link again: it asks whether the mods you already have are part of it.
+Choosing **Part of the collection** lets switching off and deleting reach them. The run also installs the collection's missing mods.
+
+**Behavior change:** with Premium, the default mode now installs missing required mods without asking. Pick **Dialog** to be asked.
 
 Full history in the [CHANGELOG](CHANGELOG.md).
 
@@ -125,7 +234,14 @@ long fixed and described, with what to do, in [OLDER-VERSIONS.md](OLDER-VERSIONS
 ## Earlier releases
 
 <details>
-<summary><b>1.7, 1.6, 1.5, 1.4, 1.3, 1.2, 1.1, 1.0</b> — newest first</summary>
+<summary><b>1.8, 1.7, 1.6, 1.5, 1.4, 1.3, 1.2, 1.1, 1.0</b>, newest first</summary>
+
+### What's New in 1.8
+
+- **Requirements are checked before you install,** against the list on the mod's page. A **Requires** row and a **REQ** mark show what is missing
+- **Ghost and Flatline leave other mods' files alone** when two mods ship the same file
+- **Names and versions match NexusMods,** and each part of a multi-part mod has its own changelog
+- **Updates keeps what is left on top.** Mods updated this session fold into one row
 
 ### What's New in 1.7
 
@@ -223,67 +339,6 @@ long fixed and described, with what to do, in [OLDER-VERSIONS.md](OLDER-VERSIONS
 - **All shared files in one place** — the details show a mod's shared files;
   a Maintenance view listing them across every mod is planned.
 
-## Requirements
-
-- macOS 11.0+ (Apple Silicon)
-- [CrossOver](https://www.codeweavers.com/crossover) 25+
-- The **Windows** build of Cyberpunk 2077, installed in a CrossOver bottle (the native Mac build can't load the mods)
-- [NexusMods](https://www.nexusmods.com) account (for API key and downloads)
-
-## Download
-
-Download the latest release from the [Releases](https://github.com/wackyfrog/cp2077-crossover-mod-manager/releases) page, or from the [project page](https://wackyfrog.github.io/cp2077-crossover-mod-manager/).
-
-<a id="first-launch-on-macos"></a>
-### First launch on macOS
-
-The app is **ad-hoc signed and not notarized** — there is no paid Apple Developer account behind this project. macOS therefore blocks it the first time, with a message about an unidentified developer or a damaged app. Nothing is actually wrong with the download; the app simply has no Apple-issued signature for Gatekeeper to check.
-
-Anything you download through a browser is tagged with a `com.apple.quarantine` attribute, and that tag is what triggers the check. Pick either route:
-
-**System Settings (macOS 15 Sequoia and later)**
-
-1. Try to open the app once and let it be blocked — this is what creates the entry to approve
-2. **Apple menu → System Settings → Privacy & Security**
-3. Scroll to **Security**, find the message about the blocked app, click **Open Anyway** (available for about an hour after the blocked attempt)
-4. Enter your login password
-
-The app is then saved as an exception and opens normally from that point on.
-
-**Terminal (any macOS version)**
-
-```bash
-xattr -dr com.apple.quarantine "/Applications/Crossover Mod Manager.app"
-```
-
-This strips the quarantine tag, after which the app launches like any other.
-
-> **Control-click → Open no longer works on macOS 15+.** Apple removed that bypass: *"In macOS Sequoia, users will no longer be able to Control-click to override Gatekeeper when opening software that isn't signed correctly or notarized. They'll need to visit System Settings > Privacy & Security to review security information for software before allowing it to run."* — [Updates to runtime protection in macOS Sequoia](https://developer.apple.com/news/?id=saqachfa) (Apple Developer, 6 Aug 2024). On macOS 14 and earlier, Control-click → Open still works.
-
-Apple's own instructions: [Open a Mac app from an unknown developer](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unknown-developer-mh40616/mac).
-
-Notarizing would remove this step entirely, but it requires membership in the [Apple Developer Program](https://developer.apple.com/programs/) ($99/year). If you would rather not take the app on trust, build it yourself from source — see [DEVELOPMENT.md](DEVELOPMENT.md).
-
-## Quick Start
-
-1. Launch the app
-2. Go to **Config** → set your Cyberpunk 2077 game path
-3. Add your NexusMods API key (get one at [nexusmods.com/users/myaccount?tab=api+access](https://www.nexusmods.com/users/myaccount?tab=api+access))
-4. Visit NexusMods → click "Download with Mod Manager" on any CP2077 mod
-5. The app handles everything: download, extract, install, track
-
-No "Download with Mod Manager" button on the mod's page? Download the archive
-yourself, then use **Jack In → Sideload from disk** (or just drag the `.zip` /
-`.7z` / `.rar` onto the window).
-
-> **Mods not showing up in the game?** Two things to check:
-> - If you installed them with an earlier version, see
->   [upgrading from an earlier version](#upgrading)
->   above — the app can find and repair each cause.
-> - Otherwise the usual cause is a wrong game path:
->   **[Setup & Troubleshooting](SETUP_AND_TROUBLESHOOTING.md)** covers
->   step-by-step setup, verifying installs, and fixing the path.
-
 ## Building from Source
 
 ```bash
@@ -313,10 +368,15 @@ cd src-tauri && cargo test
 
 ## Data Storage
 
-All data stored in `~/.crossover-mod-manager/`:
-- `mods.json` — installed mods database
-- `settings.json` — app settings and API key
-- `changelogs.json` — changelogs NETRUN fetched from NexusMods, one entry per mod
+All data is stored in `~/.crossover-mod-manager/`:
+
+| Path | Contents |
+|---|---|
+| `mods.json` | Installed mods, and the collections they came from |
+| `settings.json` | App settings and the API key, in plain text. Don't share this file |
+| `changelogs.json` | Changelogs NETRUN fetched from NexusMods, one entry per mod |
+| `backups/` | Copies of the mod database. Mod files are not copied |
+| `logs/app.log` | The activity log, for bug reports |
 
 Uninstalling the app does **not** remove mods from the game directory.
 
