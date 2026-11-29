@@ -2,6 +2,25 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.9.0] - 2026-11-29
+
+### Added
+
+- **Required mods install first** - a mod or a collection can now bring what it needs. Config has a **Required mods** choice with four modes. **Default** installs the missing required mods first.
+  **Default + optional** adds optional ones, **Dialog** asks, and **Don't install** skips the check. The first two need Premium
+- **Collections tab** - installed mods are grouped by the collection they came from. A whole collection can be switched off, switched back on, or deleted.
+  A mod stays while another enabled collection holds it, or if you installed it on your own
+- **Mods you already have** - a collection link that finds installed mods in no collection asks whose they are: part of the collection, or yours. You can also cancel the install
+- **Update all** - Premium accounts download every newer file through the NexusMods API, with no trip to the browser. **Update** on a single mod does the same
+- **One screen for a batch** - it counts installed, skipped and failed mods. You can skip the current mod, stop the run, and retry the failures that a second try can fix
+
+### Changed
+
+- **Links wait their turn** - a link that arrives during an install is now queued and starts when that install ends. The queue is on screen and can be cleared
+- **A collection run passes over installed mods** - they are no longer sent through the install again. Their requirements are still read, so a missing one is not lost
+- **Config is shorter** - the file check, temporary files and backups are folded under **Maintenance**, and the mod files check reports in one window
+- **Jack In shows only real steps** - the decorative lines are gone, the glitch effect stays
+
 ## [1.8.0] - 2026-09-25
 
 ### Upgrading from an earlier version
